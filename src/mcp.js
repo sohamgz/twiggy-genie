@@ -30,7 +30,7 @@ export function buildServer(userId) {
       }
     });
 
-  tool('search_restaurants', 'Open restaurants in your city with dishes safe for your diet and allergies.',
+  tool('search_restaurants', ''Search open restaurants and their available dishes. Use max_price for the maximum dish price, min_spice for minimum spice level (1=mild, higher=spicier), veg for vegetarian preference, min_rating for minimum restaurant rating, and max_eta for maximum delivery time. Use cuisine only when explicitly specified. Use query only for matching dish names, NOT for spice preferences.'',
     { cuisine: z.string().optional(), query: z.string().optional(), veg: z.boolean().optional(), max_price: z.number().optional(),
       min_rating: z.number().optional(), max_eta: z.number().optional(), min_spice: z.number().optional() },
     { restaurants: z.array(restaurant) },
