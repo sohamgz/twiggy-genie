@@ -1,6 +1,6 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { z } from 'zod';
+import { z } from 'zod/v4';
 import * as c from './core.js';
 import { withUser } from './store.js';
 
@@ -12,16 +12,17 @@ const item = z.object({
   restaurantId: z.string()
 });
 
-const cart = {
+const cart = z.object({
   items: z.array(item),
   total: z.number()
-};
+});
 
-const order = {
+const order = z.object({
   id: z.string(),
   status: z.string(),
-  ...cart
-};
+  items: z.array(item),
+  total: z.number()
+});
 
 const dish = z.object({
   id: z.string(),
@@ -41,26 +42,23 @@ const restaurant = z.object({
   dishes: z.array(dish)
 });
 
-function safeMenu(user, restaurant, filters = {}) {
-  return restaurant.dishes
+function safeMenu(user, restaurantData, filters = {}) {
+  return restaurantData.dishes
     .filter(d => {
-      if (d.restaurantId !== restaurant.id) return false;
+      if (d.restaurantId !== restaurantData.id) return false;
       if (d.violates?.length) return false;
 
-      if (
-        filters.max_price != null &&
-        d.price > filters.max_price
-      ) return false;
+      if (filters.max_price != null && d.price > filters.max_price) {
+        return false;
+      }
 
-      if (
-        filters.max_eta != null &&
-        d.eta > filters.max_eta
-      ) return false;
+      if (filters.max_eta != null && d.eta > filters.max_eta) {
+        return false;
+      }
 
-      if (
-        filters.min_spice != null &&
-        d.spice_level < filters.min_spice
-      ) return false;
+      if (filters.min_spice != null && d.spice_level < filters.min_spice) {
+        return false;
+      }
 
       if (filters.veg === true && d.veg_type !== 'veg') {
         return false;
@@ -96,13 +94,15 @@ export function buildServer(userId) {
     version: '1.0.0'
   });
 
-  // Common MCP tool registration helper
-  const tool = (name, description, inputSchema, outputSchema, op) =>
-    server.registerTool(
+  const tool = (name, description, inputShape, outputShape, op) => {
+    const inputSchema = z.object(inputShape);
+    const outputSchema = z.object(outputShape);
+
+    return server.registerTool(
       name,
       {
         description,
-        inputSchema: z.object(inputSchema),
+        inputSchema,
         outputSchema
       },
       async args => {
@@ -112,7 +112,7 @@ export function buildServer(userId) {
             user => op(user, args)
           );
 
-          const out = z.object(outputSchema).parse(raw);
+          const out = outputSchema.parse(raw);
 
           return {
             content: [
@@ -123,12 +123,14 @@ export function buildServer(userId) {
             ],
             structuredContent: out
           };
-        } catch (e) {
+        } catch (error) {
+          console.error(`MCP tool ${name} failed:`, error);
+
           return {
             content: [
               {
                 type: 'text',
-                text: e.message || 'Tool execution failed'
+                text: error?.message || 'Tool execution failed'
               }
             ],
             isError: true
@@ -136,6 +138,7 @@ export function buildServer(userId) {
         }
       }
     );
+  };
 
   // 1. Search restaurants
   tool(
@@ -221,11 +224,7 @@ export function buildServer(userId) {
 
       const d = r.dishes.find(x => x.id === args.dish_id);
 
-      if (
-        !d ||
-        d.restaurantId !== r.id ||
-        d.violates?.length
-      ) {
+      if (!d || d.restaurantId !== r.id || d.violates?.length) {
         throw new Error('Dish not available.');
       }
 
