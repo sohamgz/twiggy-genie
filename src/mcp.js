@@ -4,7 +4,7 @@ import { z } from 'zod/v4';
 import * as c from './core.js';
 import { withUser } from './store.js';
 
-const item = z.object({
+const itemSchema = z.object({
   id: z.string(),
   name: z.string(),
   qty: z.number(),
@@ -12,19 +12,12 @@ const item = z.object({
   restaurantId: z.string()
 });
 
-const cart = z.object({
-  items: z.array(item),
+const cartSchema = z.object({
+  items: z.array(itemSchema),
   total: z.number()
 });
 
-const order = z.object({
-  id: z.string(),
-  status: z.string(),
-  items: z.array(item),
-  total: z.number()
-});
-
-const dish = z.object({
+const dishSchema = z.object({
   id: z.string(),
   name: z.string(),
   price: z.number(),
@@ -34,59 +27,20 @@ const dish = z.object({
   eta: z.number()
 });
 
-const restaurant = z.object({
+const restaurantSchema = z.object({
   id: z.string(),
   name: z.string(),
   cuisine: z.string(),
   rating: z.number(),
-  dishes: z.array(dish)
+  dishes: z.array(dishSchema)
 });
 
-function safeMenu(user, restaurantData, filters = {}) {
-  return restaurantData.dishes
-    .filter(d => {
-      if (d.restaurantId !== restaurantData.id) return false;
-      if (d.violates?.length) return false;
-
-      if (filters.max_price != null && d.price > filters.max_price) {
-        return false;
-      }
-
-      if (filters.max_eta != null && d.eta > filters.max_eta) {
-        return false;
-      }
-
-      if (filters.min_spice != null && d.spice_level < filters.min_spice) {
-        return false;
-      }
-
-      if (filters.veg === true && d.veg_type !== 'veg') {
-        return false;
-      }
-
-      if (filters.veg === false && d.veg_type === 'veg') {
-        return false;
-      }
-
-      if (
-        filters.query &&
-        !d.name.toLowerCase().includes(filters.query.toLowerCase())
-      ) {
-        return false;
-      }
-
-      return true;
-    })
-    .map(d => ({
-      id: d.id,
-      name: d.name,
-      price: d.price,
-      spice_level: d.spice_level,
-      veg_type: d.veg_type,
-      allergens: d.allergens,
-      eta: d.eta
-    }));
-}
+const orderSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  items: z.array(itemSchema),
+  total: z.number()
+});
 
 export function buildServer(userId) {
   const server = new McpServer({
@@ -94,11 +48,12 @@ export function buildServer(userId) {
     version: '1.0.0'
   });
 
-  const tool = (name, description, inputShape, outputShape, op) => {
+  // Register every tool with complete Zod v4 schemas.
+  function tool(name, description, inputShape, outputShape, operation) {
     const inputSchema = z.object(inputShape);
     const outputSchema = z.object(outputShape);
 
-    return server.registerTool(
+    server.registerTool(
       name,
       {
         description,
@@ -107,21 +62,21 @@ export function buildServer(userId) {
       },
       async args => {
         try {
-          const raw = await withUser(
+          const result = await withUser(
             userId,
-            user => op(user, args)
+            user => operation(user, args)
           );
 
-          const out = outputSchema.parse(raw);
+          const validated = outputSchema.parse(result);
 
           return {
             content: [
               {
                 type: 'text',
-                text: JSON.stringify(out)
+                text: JSON.stringify(validated)
               }
             ],
-            structuredContent: out
+            structuredContent: validated
           };
         } catch (error) {
           console.error(`MCP tool ${name} failed:`, error);
@@ -138,12 +93,12 @@ export function buildServer(userId) {
         }
       }
     );
-  };
+  }
 
-  // 1. Search restaurants
+  // 1. Search restaurants and dishes
   tool(
     'search_restaurants',
-    'Search open restaurants and their available dishes. Use max_price for maximum dish price, min_spice for minimum spice level (1=mild, higher=spicier), veg for vegetarian preference, min_rating for minimum restaurant rating, and max_eta for maximum delivery time. Use cuisine only when explicitly specified. Use query only for matching dish names, NOT for spice preferences.',
+    'Find restaurants and dishes matching the user's preferences. Use max_price for maximum dish price, min_spice for minimum spice level (1=mild, higher=spicier), veg for vegetarian preference, min_rating for minimum rating, max_eta for maximum delivery time. Use cuisine only when explicitly specified. Use query only for dish-name matching, never for spice preferences.',
     {
       cuisine: z.string().optional(),
       query: z.string().optional(),
@@ -154,154 +109,215 @@ export function buildServer(userId) {
       min_spice: z.number().optional()
     },
     {
-      restaurants: z.array(restaurant)
+      restaurants: z.array(restaurantSchema)
     },
-    (u, f) => ({
-      restaurants: [...c.restaurants.values()]
-        .filter(r =>
-          r.is_open &&
-          r.city === u.city &&
-          r.rating >= (f.min_rating ?? 0) &&
-          (
-            !f.cuisine ||
-            r.cuisine.toLowerCase() === f.cuisine.toLowerCase()
-          )
-        )
-        .sort((a, b) => b.rating - a.rating)
-        .map(r => ({
-          ...r,
-          dishes: safeMenu(u, r, f).slice(0, 3)
-        }))
-        .filter(r => r.dishes.length > 0)
-        .slice(0, 8)
-    })
+    (user, filters) => {
+      const matches = c.searchDishes(user, {
+        cuisine: filters.cuisine,
+        query: filters.query,
+        maxPrice: filters.max_price,
+        minRating: filters.min_rating,
+        maxEta: filters.max_eta,
+        minSpice: filters.min_spice
+      });
+
+      // Group matching dishes by restaurant.
+      const grouped = new Map();
+
+      for (const d of matches) {
+        const r = c.restaurants.get(d.restaurant_id);
+
+        if (!r) continue;
+
+        // Apply the vegetarian filter.
+        if (filters.veg === true && d.veg_type !== 'veg') continue;
+        if (filters.veg === false && d.veg_type === 'veg') continue;
+
+        if (!grouped.has(r.id)) {
+          grouped.set(r.id, {
+            id: r.id,
+            name: r.name,
+            cuisine: r.cuisine,
+            rating: r.rating,
+            dishes: []
+          });
+        }
+
+        grouped.get(r.id).dishes.push({
+          id: d.id,
+          name: d.name,
+          price: d.price,
+          spice_level: d.spice_level,
+          veg_type: d.veg_type,
+          allergens: d.allergens,
+          eta: d.eta
+        });
+      }
+
+      return {
+        restaurants: [...grouped.values()]
+          .map(r => ({
+            ...r,
+            dishes: r.dishes.slice(0, 5)
+          }))
+          .slice(0, 8)
+      };
+    }
   );
 
-  // 2. Get restaurant menu
+  // 2. Get a restaurant's complete available menu.
   tool(
     'get_menu',
-    'Get the available menu for a specific restaurant.',
+    'Get the available dishes for a specific restaurant. Use the exact restaurant ID from search results.',
     {
       restaurant_id: z.string()
     },
     {
-      restaurant: restaurant
+      restaurant: restaurantSchema
     },
-    (u, args) => {
+    (user, args) => {
       const r = c.restaurants.get(args.restaurant_id);
 
-      if (!r || !r.is_open || r.city !== u.city) {
+      if (!r || !r.is_open || r.city !== user.city) {
         throw new Error('Restaurant not available.');
       }
 
+      const dishes = [...c.dishes.values()]
+        .filter(d =>
+          d.restaurant_id === r.id &&
+          !c.violation(user, d)
+        )
+        .map(d => ({
+          id: d.id,
+          name: d.name,
+          price: d.price,
+          spice_level: d.spice_level,
+          veg_type: d.veg_type,
+          allergens: d.allergens,
+          eta: c.eta(user, r, d.prep_minutes)
+        }));
+
       return {
         restaurant: {
-          ...r,
-          dishes: safeMenu(u, r)
+          id: r.id,
+          name: r.name,
+          cuisine: r.cuisine,
+          rating: r.rating,
+          dishes
         }
       };
     }
   );
 
-  // 3. Add item to cart
+  // 3. Add dishes to cart.
+  // Quantity is added to the existing quantity.
   tool(
     'add_to_cart',
-    'Add a dish to the user cart. Use the exact dish ID and restaurant ID returned by search_restaurants or get_menu.',
+    'Add a dish to the cart. Use the exact dish ID and restaurant ID from search results. Quantity means the number of additional units to add.',
     {
       restaurant_id: z.string(),
       dish_id: z.string(),
       quantity: z.number().int().min(1).max(20)
     },
     {
-      cart: cart
+      cart: cartSchema
     },
-    (u, args) => {
-      const r = c.restaurants.get(args.restaurant_id);
+    (user, args) => {
+      const d = c.dishes.get(args.dish_id);
 
-      if (!r || !r.is_open || r.city !== u.city) {
-        throw new Error('Restaurant not available.');
+      if (!d || d.restaurant_id !== args.restaurant_id) {
+        throw new Error('Dish not found in this restaurant.');
       }
 
-      const d = r.dishes.find(x => x.id === args.dish_id);
+      const existing = c.viewCart(user).items.find(
+        i => i.id === args.dish_id
+      );
 
-      if (!d || d.restaurantId !== r.id || d.violates?.length) {
-        throw new Error('Dish not available.');
-      }
+      const newQuantity = (existing?.qty ?? 0) + args.quantity;
 
       return {
-        cart: c.addToCart(u, r, d, args.quantity)
+        cart: c.setItem(user, args.dish_id, newQuantity)
       };
     }
   );
 
-  // 4. View cart
+  // 4. View cart.
   tool(
     'view_cart',
-    'View the current shopping cart.',
+    'Show the current cart, its items, quantities and total price.',
     {},
     {
-      cart: cart
+      cart: cartSchema
     },
-    u => ({
-      cart: c.getCart(u)
+    user => ({
+      cart: c.viewCart(user)
     })
   );
 
-  // 5. Preview order
+  // 5. Preview order.
   tool(
     'preview_order',
-    'Preview the cart and calculate the final total before placing an order. Always call this after changing the cart. It returns a confirmationId that must be used to place the order.',
+    'Preview the cart and calculate the final total. Always call after changing the cart. Return the confirmationId to the user. Do not place the order yet.',
     {},
     {
       confirmationId: z.string(),
+      items: z.array(itemSchema),
+      total: z.number(),
       needsLargeOrderConfirm: z.boolean(),
-      overBudget: z.boolean(),
-      cart: cart
+      overBudget: z.boolean()
     },
-    u => c.previewOrder(u)
+    user => c.previewOrder(user)
   );
 
-  // 6. Place order
+  // 6. Place order.
   tool(
     'place_order',
-    'Place the order only after the user explicitly confirms the preview. Use the confirmation_id returned by preview_order. For orders above the large-order threshold, require the exact user message: yes, confirm large order.',
+    'Place the order only after the user explicitly confirms the preview. Pass the confirmation_id returned by preview_order. For totals above 2000 rupees, require confirm_large_order to be true after the exact user confirmation: yes, confirm large order.',
     {
       confirmation_id: z.string(),
       confirm_large_order: z.boolean().optional()
     },
     {
-      order: order
+      order: orderSchema
     },
-    (u, args) => c.placeOrder(u, args)
-  );
-
-  // 7. Track order
-  tool(
-    'track_order',
-    'Track the status of an existing order.',
-    {
-      order_id: z.string()
-    },
-    {
-      order: order
-    },
-    (u, args) => ({
-      order: c.trackOrder(u, args.order_id)
+    (user, args) => ({
+      order: c.placeOrder(
+        user,
+        args.confirmation_id,
+        {
+          confirmLarge: args.confirm_large_order ?? false
+        }
+      )
     })
   );
 
-  // 8. Cancel order
+  // 7. Track order.
   tool(
-    'cancel_order',
-    'Cancel an existing order if cancellation is allowed.',
+    'track_order',
+    'Track the status of an existing order using its order ID.',
     {
       order_id: z.string()
     },
     {
-      order: order
+      order: orderSchema
     },
-    (u, args) => ({
-      order: c.cancelOrder(u, args.order_id)
+    (user, args) => ({
+      order: c.trackOrder(user, args.order_id)
+    })
+  );
+
+  // 8. Cancel order.
+  tool(
+    'cancel_order',
+    'Cancel an existing order if its current status permits cancellation.',
+    {
+      order_id: z.string()
+    },
+    {
+      order: orderSchema
+    },
+    (user, args) => ({
+      order: c.cancelOrder(user, args.order_id)
     })
   );
 
