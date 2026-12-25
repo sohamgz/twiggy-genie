@@ -95,8 +95,41 @@ export function placeOrder(user, confirmationId, { confirmLarge = false } = {}, 
   if (c.snap !== snapshot(user, cart)) fail('cart or profile changed; preview again');
   if (cart.total > 2000 && !confirmLarge) fail('order above ₹2,000 needs a second confirmation');
   confirmations.delete(confirmationId);
-  const order = { id: randomUUID(), userId: user.id, ...cart, status: 'PLACED' };
+  const order = { id: randomUUID(), userId: user.id, ...cart, status: 'PLACED', placedAt: now };
   orders.set(order.id, order);
   carts.delete(user.id);
   return order;
+}
+
+// Load one user's stored state, and read it back. Call both around a synchronous operation.
+export function hydrate(userId, s) {
+  carts.set(userId, new Map(s.cart));
+  for (const [id, c] of s.confirmations) confirmations.set(id, c);
+  for (const o of s.orders) orders.set(o.id, o);
+}
+export function dump(userId) {
+  const mine = [...confirmations].filter(([, c]) => c.userId === userId);
+  const own = [...orders.values()].filter(o => o.userId === userId);
+  const state = { cart: [...(carts.get(userId) ?? [])], confirmations: mine.filter(([, c]) => c.expires > Date.now()), orders: own };
+  carts.delete(userId);
+  mine.forEach(([id]) => confirmations.delete(id));
+  own.forEach(o => orders.delete(o.id));
+  return state;
+}
+
+// Simulator: status follows elapsed time, so no background job is needed.
+const STEPS = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'];
+function findOrder(user, id, now) {
+  const o = orders.get(id);
+  if (!o || o.userId !== user.id) fail('order not found');
+  o.placedAt ??= now;
+  if (o.status !== 'CANCELLED') o.status = STEPS[Math.min(4, Math.floor((now - o.placedAt) / 60_000))];
+  return o;
+}
+export const trackOrder = (user, id, now = Date.now()) => ({ ...findOrder(user, id, now) });
+export function cancelOrder(user, id, now = Date.now()) {
+  const o = findOrder(user, id, now);
+  if (!['PLACED', 'ACCEPTED'].includes(o.status)) fail(`cannot cancel: order is ${o.status}`);
+  o.status = 'CANCELLED';
+  return { ...o };
 }
