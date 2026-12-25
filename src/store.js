@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { neon } from '@neondatabase/serverless';
 import * as core from './core.js';
 
@@ -20,10 +20,40 @@ export async function createUser(profile) {
   return token;
 }
 
+const accounts = new Map(), sessions = new Map(); // local tests only
+async function tables() {
+  if (!sql) return;
+  await sql`CREATE TABLE IF NOT EXISTS accounts (email text PRIMARY KEY, salt text NOT NULL, pass text NOT NULL, user_id text NOT NULL)`;
+  await sql`CREATE TABLE IF NOT EXISTS sessions (id text PRIMARY KEY, user_id text NOT NULL)`;
+}
+const digest = (password, salt) => scryptSync(password, salt, 32).toString('hex');
+const account = async email => sql ? (await sql`SELECT salt, pass, user_id FROM accounts WHERE email = ${email}`)[0] : accounts.get(email);
+
+export async function signUp(email, password, profile) {
+  await tables();
+  if (await account(email)) throw new Error('email taken');
+  const token = await createUser(profile), id = hash(token), salt = randomBytes(16).toString('hex'), pass = digest(password, salt);
+  if (sql) await sql`INSERT INTO accounts (email, salt, pass, user_id) VALUES (${email}, ${salt}, ${pass}, ${id})`;
+  else accounts.set(email, { salt, pass, user_id: id });
+  return token;
+}
+
+export async function logIn(email, password) {
+  await tables();
+  const a = await account(email);
+  if (!a || !timingSafeEqual(Buffer.from(a.pass), Buffer.from(digest(password, a.salt)))) return null;
+  const token = randomBytes(32).toString('hex');
+  if (sql) await sql`INSERT INTO sessions (id, user_id) VALUES (${hash(token)}, ${a.user_id})`;
+  else sessions.set(hash(token), a.user_id);
+  return token;
+}
+
 export async function findUser(token) {
   const id = hash(token);
-  const row = sql ? (await sql`SELECT version, state FROM users WHERE id = ${id}`)[0] : mem.get(id);
-  return row ? id : null;
+  if (!sql) return mem.has(id) ? id : sessions.get(id) ?? null;
+  if ((await sql`SELECT 1 FROM users WHERE id = ${id}`)[0]) return id;
+  await tables();
+  return (await sql`SELECT user_id FROM sessions WHERE id = ${id}`)[0]?.user_id ?? null;
 }
 
 // Version check: two concurrent calls (e.g. place_order twice) cannot both save.

@@ -1,1 +1,40 @@
-<!doctype html><title>Twiggy Genie</title><p>MCP endpoint: /mcp. Test token: POST /api/eval/token.
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Twiggy Genie</title>
+<style>
+:root{--ink:#22163a;--paper:#f6f4fb;--card:#fff;--plum:#5b2a9d;--lime:#d8f25a}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 "Trebuchet MS",sans-serif}
+header{background:var(--plum);color:#fff;padding:14px 20px;font-size:1.4rem}main{max-width:960px;margin:auto;padding:16px}
+input,select,button{font:inherit;padding:10px;border:1px solid #c9c0dc;border-radius:6px}button{background:var(--plum);color:#fff;cursor:pointer}button:disabled{opacity:.5}
+#auth{display:grid;gap:8px;max-width:360px}#app{display:grid;grid-template-columns:2fr 1fr;gap:16px}[hidden]{display:none!important}
+#log p{white-space:pre-wrap;background:var(--card);padding:10px 14px;border-radius:10px}#log .me{background:var(--lime);margin-left:20%}#log .tool{background:none;font-size:.85rem;margin:2px 0;padding:0 14px;opacity:.7}
+#send{display:flex;gap:8px}#msg{flex:1}aside{background:var(--card);border-top:6px solid var(--lime);padding:14px;align-self:start;position:sticky;top:8px}
+@media(max-width:700px){#app{grid-template-columns:1fr}}
+</style>
+<header>Twiggy Genie</header><main>
+<form id="auth">
+<input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password (8+ characters)" minlength="8" required>
+<p>New here? Fill these in, then choose Sign up.</p>
+<input name="address" placeholder="Delivery address">
+<select name="city"><option>Bengaluru<option>Mumbai<option>Delhi<option>Hyderabad<option>Chennai<option>Pune</select>
+<select name="diet"><option value="veg">Vegetarian<option value="jain">Jain<option value="eggetarian">Eggetarian<option value="nonveg">Non-vegetarian</select>
+<input name="allergens" placeholder="Allergens: peanut, dairy"><input name="budget" type="number" min="1" value="500" aria-label="Budget in rupees">
+<button value="signup">Sign up</button><button value="login">Log in</button><p id="err" role="alert"></p>
+</form>
+<div id="app" hidden><section><div id="log" aria-live="polite"></div><form id="send"><input id="msg" placeholder="Something spicy under ₹300" aria-label="Message" required><button>Send</button></form></section>
+<aside><h2>Your cart</h2><div id="cart">Your cart is empty.</div></aside></div></main>
+<script>
+const $=id=>document.getElementById(id);let token,history=[];
+const add=(cls,text)=>{const p=document.createElement('p');p.className=cls;p.textContent=text;$('log').append(p);p.scrollIntoView({block:'nearest'})};
+$('auth').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));
+const body={action:e.submitter.value,email:f.email,password:f.password,profile:{address:f.address,city:f.city,diet:f.diet,budget:+f.budget,allergens:f.allergens.split(',').map(s=>s.trim()).filter(Boolean)}};
+const r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));
+if(!r.ok)return $('err').textContent=d.error||'Something went wrong. Try again.';token=d.token;$('auth').hidden=true;$('app').hidden=false};
+$('send').onsubmit=async e=>{e.preventDefault();const message=$('msg').value,btn=e.target.querySelector('button');$('msg').value='';btn.disabled=true;add('me',message);
+try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({message,history})});
+if(!r.ok)throw 0;const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();let buf='';
+for(;;){const{value,done}=await reader.read();if(done)break;buf+=value;const lines=buf.split('\n');buf=lines.pop();
+for(const l of lines){const v=JSON.parse(l);
+if(v.type==='tool')add('tool',(v.ok?'Ran ':'Blocked or failed: ')+v.name+' '+JSON.stringify(v.args||{})+(v.error?' ('+v.error+')':''));
+if(v.type==='text')add('',v.text);if(v.type==='done')history=v.history;
+if(v.type==='cart')$('cart').textContent=v.cart.items.length?v.cart.items.map(i=>i.qty+' × '+i.name+'  ₹'+i.qty*i.price).join('\n')+'\nTotal ₹'+v.cart.total:'Your cart is empty.';$('cart').style.whiteSpace='pre-wrap'}}
+}catch{add('','The message did not go through. Try again.')}btn.disabled=false};
+</script></html>

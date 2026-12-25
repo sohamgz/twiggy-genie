@@ -1,1 +1,1 @@
-{"rewrites":[{"source":"/mcp","destination":"/api/mcp"}],"functions":{"api/**/*.js":{"includeFiles":"data/**"}}}
+{"rewrites":[{"source":"/mcp","destination":"/api/mcp"}],"functions":{"api/**/*.js":{"includeFiles":"data/**","maxDuration":60}}}
