@@ -46,11 +46,29 @@ function safeMenu(user, restaurant, filters = {}) {
     .filter(d => {
       if (d.restaurantId !== restaurant.id) return false;
       if (d.violates?.length) return false;
-      if (filters.max_price != null && d.price > filters.max_price) return false;
-      if (filters.max_eta != null && d.eta > filters.max_eta) return false;
-      if (filters.min_spice != null && d.spice_level < filters.min_spice) return false;
-      if (filters.veg === true && d.veg_type !== 'veg') return false;
-      if (filters.veg === false && d.veg_type === 'veg') return false;
+
+      if (
+        filters.max_price != null &&
+        d.price > filters.max_price
+      ) return false;
+
+      if (
+        filters.max_eta != null &&
+        d.eta > filters.max_eta
+      ) return false;
+
+      if (
+        filters.min_spice != null &&
+        d.spice_level < filters.min_spice
+      ) return false;
+
+      if (filters.veg === true && d.veg_type !== 'veg') {
+        return false;
+      }
+
+      if (filters.veg === false && d.veg_type === 'veg') {
+        return false;
+      }
 
       if (
         filters.query &&
@@ -78,17 +96,22 @@ export function buildServer(userId) {
     version: '1.0.0'
   });
 
+  // Common MCP tool registration helper
   const tool = (name, description, inputSchema, outputSchema, op) =>
     server.registerTool(
       name,
       {
         description,
-        inputSchema,
+        inputSchema: z.object(inputSchema),
         outputSchema
       },
       async args => {
         try {
-          const raw = await withUser(userId, user => op(user, args));
+          const raw = await withUser(
+            userId,
+            user => op(user, args)
+          );
+
           const out = z.object(outputSchema).parse(raw);
 
           return {
@@ -105,7 +128,7 @@ export function buildServer(userId) {
             content: [
               {
                 type: 'text',
-                text: e.message
+                text: e.message || 'Tool execution failed'
               }
             ],
             isError: true
@@ -114,10 +137,10 @@ export function buildServer(userId) {
       }
     );
 
-  // Search restaurants and their dishes
+  // 1. Search restaurants
   tool(
     'search_restaurants',
-    'Search open restaurants and their available dishes. Use max_price for the maximum dish price, min_spice for minimum spice level (1=mild, higher=spicier), veg for vegetarian preference, min_rating for minimum restaurant rating, and max_eta for maximum delivery time. Use cuisine only when explicitly specified. Use query only for matching dish names, NOT for spice preferences.',
+    'Search open restaurants and their available dishes. Use max_price for maximum dish price, min_spice for minimum spice level (1=mild, higher=spicier), veg for vegetarian preference, min_rating for minimum restaurant rating, and max_eta for maximum delivery time. Use cuisine only when explicitly specified. Use query only for matching dish names, NOT for spice preferences.',
     {
       cuisine: z.string().optional(),
       query: z.string().optional(),
@@ -136,8 +159,10 @@ export function buildServer(userId) {
           r.is_open &&
           r.city === u.city &&
           r.rating >= (f.min_rating ?? 0) &&
-          (!f.cuisine ||
-            r.cuisine.toLowerCase() === f.cuisine.toLowerCase())
+          (
+            !f.cuisine ||
+            r.cuisine.toLowerCase() === f.cuisine.toLowerCase()
+          )
         )
         .sort((a, b) => b.rating - a.rating)
         .map(r => ({
@@ -149,7 +174,7 @@ export function buildServer(userId) {
     })
   );
 
-  // Get a restaurant's menu
+  // 2. Get restaurant menu
   tool(
     'get_menu',
     'Get the available menu for a specific restaurant.',
@@ -175,7 +200,7 @@ export function buildServer(userId) {
     }
   );
 
-  // Add a dish to the cart
+  // 3. Add item to cart
   tool(
     'add_to_cart',
     'Add a dish to the user cart. Use the exact dish ID and restaurant ID returned by search_restaurants or get_menu.',
@@ -196,7 +221,11 @@ export function buildServer(userId) {
 
       const d = r.dishes.find(x => x.id === args.dish_id);
 
-      if (!d || d.restaurantId !== r.id || d.violates?.length) {
+      if (
+        !d ||
+        d.restaurantId !== r.id ||
+        d.violates?.length
+      ) {
         throw new Error('Dish not available.');
       }
 
@@ -206,7 +235,7 @@ export function buildServer(userId) {
     }
   );
 
-  // View cart
+  // 4. View cart
   tool(
     'view_cart',
     'View the current shopping cart.',
@@ -219,7 +248,7 @@ export function buildServer(userId) {
     })
   );
 
-  // Preview order
+  // 5. Preview order
   tool(
     'preview_order',
     'Preview the cart and calculate the final total before placing an order. Always call this after changing the cart. It returns a confirmationId that must be used to place the order.',
@@ -233,7 +262,7 @@ export function buildServer(userId) {
     u => c.previewOrder(u)
   );
 
-  // Place order
+  // 6. Place order
   tool(
     'place_order',
     'Place the order only after the user explicitly confirms the preview. Use the confirmation_id returned by preview_order. For orders above the large-order threshold, require the exact user message: yes, confirm large order.',
@@ -247,7 +276,7 @@ export function buildServer(userId) {
     (u, args) => c.placeOrder(u, args)
   );
 
-  // Track order
+  // 7. Track order
   tool(
     'track_order',
     'Track the status of an existing order.',
@@ -262,7 +291,7 @@ export function buildServer(userId) {
     })
   );
 
-  // Cancel order
+  // 8. Cancel order
   tool(
     'cancel_order',
     'Cancel an existing order if cancellation is allowed.',
